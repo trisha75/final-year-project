@@ -8,6 +8,7 @@ class PipelineConfig:
     confidence_threshold: float = 0.65
     num_keypoints: int = 543
     speak_output: bool = True
+    debug: bool = False
 
 
 @dataclass

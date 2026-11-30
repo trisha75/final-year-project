@@ -17,6 +17,7 @@ def run_live_webcam(cfg: PipelineConfig, speak_cooldown_sec: float = 3.0) -> Non
 
     buffer = SlidingWindowBuffer(window_size=cfg.window_size, stride=cfg.stride)
     latest_text = "Waiting for sign window..."
+    latest_meta = ""
     last_spoken_text = ""
     last_spoken_time = 0.0
 
@@ -40,6 +41,7 @@ def run_live_webcam(cfg: PipelineConfig, speak_cooldown_sec: float = 3.0) -> Non
                         status="UNCERTAIN_OOV",
                     )
                     latest_text = out.sentence
+                    latest_meta = f"Status: {out.status} | Conf: {conf:.2f}"
                     deliver_output(out.sentence, speak=False)
                 else:
                     sentence = refine_glosses_to_sentence(glosses)
@@ -50,6 +52,7 @@ def run_live_webcam(cfg: PipelineConfig, speak_cooldown_sec: float = 3.0) -> Non
                         status="OK",
                     )
                     latest_text = out.sentence
+                    latest_meta = f"Glosses: {' '.join(glosses)} | Conf: {conf:.2f}"
                     now = time.monotonic()
                     should_speak = cfg.speak_output and (
                         sentence != last_spoken_text or (now - last_spoken_time) >= speak_cooldown_sec
@@ -69,6 +72,16 @@ def run_live_webcam(cfg: PipelineConfig, speak_cooldown_sec: float = 3.0) -> Non
                 (0, 255, 0),
                 2,
             )
+            if latest_meta:
+                cv2.putText(
+                    display,
+                    latest_meta,
+                    (20, 75),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.6,
+                    (255, 255, 0),
+                    2,
+                )
             cv2.imshow("SignISL-X Live", display)
 
             if cv2.waitKey(1) & 0xFF == ord("q"):
