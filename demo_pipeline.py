@@ -1,7 +1,9 @@
+import argparse
 from dataclasses import dataclass
 from typing import List, Optional
 import numpy as np
 from grammar_refiner import GlossToken, refine_glosses_with_llm
+from tts_speaker import speak_text
 
 
 @dataclass
@@ -28,9 +30,13 @@ def run_pipeline(
     keypoints: Optional[np.ndarray],
     fallback_tokens: Optional[List[GlossToken]] = None,
     min_conf: float = 0.6,
+    speak: bool = False,
 ) -> str:
     tokens = predict_glosses_from_keypoints(keypoints, fallback_tokens=fallback_tokens)
-    return refine_glosses_with_llm(tokens, min_conf=min_conf)
+    sentence = refine_glosses_with_llm(tokens, min_conf=min_conf)
+    if speak:
+        speak_text(sentence)
+    return sentence
 
 
 def parse_gloss_input(raw: str, default_conf: float = 0.90) -> List[GlossToken]:
@@ -85,7 +91,7 @@ def get_mock_scenarios() -> List[DemoScenario]:
     ]
 
 
-def interactive_cli() -> None:
+def interactive_cli(speak: bool = False) -> None:
     print("\n--- Interactive Gloss Tester ---")
     print("Enter glosses (e.g. 'I NEED WATER' or 'TODAY:0.85 RAIN:0.40 HEAVY:0.82')")
     print("Type 'exit' or 'quit' to stop.\n")
@@ -102,19 +108,35 @@ def interactive_cli() -> None:
             break
         tokens = parse_gloss_input(raw)
         dummy_kp = np.zeros((30, 75, 3), dtype=np.float32)
-        output = run_pipeline(dummy_kp, fallback_tokens=tokens)
+        output = run_pipeline(dummy_kp, fallback_tokens=tokens, speak=speak)
         print("Tokens :", tokens)
         print("Output :", output)
         print("-" * 50)
 
 
-if __name__ == "__main__":
+def main() -> None:
+    parser = argparse.ArgumentParser(description="SignISL-X demo pipeline")
+    parser.add_argument(
+        "--speak",
+        action="store_true",
+        help="Speak refined sentences aloud using TTS",
+    )
+    args = parser.parse_args()
+
     for scenario in get_mock_scenarios():
-        result = run_pipeline(scenario.keypoints, fallback_tokens=scenario.mock_tokens)
+        result = run_pipeline(
+            scenario.keypoints,
+            fallback_tokens=scenario.mock_tokens,
+            speak=args.speak,
+        )
         print(f"[{scenario.name}]")
         print("  Keypoints shape:", None if scenario.keypoints is None else scenario.keypoints.shape)
         print("  Tokens         :", scenario.mock_tokens)
         print("  Output         :", result)
         print("-" * 50)
 
-    interactive_cli()
+    interactive_cli(speak=args.speak)
+
+
+if __name__ == "__main__":
+    main()
