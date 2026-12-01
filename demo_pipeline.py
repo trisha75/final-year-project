@@ -33,6 +33,27 @@ def run_pipeline(
     return refine_glosses_with_llm(tokens, min_conf=min_conf)
 
 
+def parse_gloss_input(raw: str, default_conf: float = 0.90) -> List[GlossToken]:
+    """
+    Parses user input like:
+      - 'I NEED WATER' -> default confidence 0.90 each
+      - 'TOMORROW:0.85, COLLEGE:0.40, GO:0.88' -> custom confidences
+    """
+    tokens: List[GlossToken] = []
+    parts = [p.strip() for p in raw.replace(",", " ").split() if p.strip()]
+    for part in parts:
+        if ":" in part:
+            gloss, conf_str = part.split(":", 1)
+            try:
+                conf = float(conf_str)
+            except ValueError:
+                conf = default_conf
+            tokens.append(GlossToken(gloss=gloss.upper(), confidence=conf))
+        else:
+            tokens.append(GlossToken(gloss=part.upper(), confidence=default_conf))
+    return tokens
+
+
 def get_mock_scenarios() -> List[DemoScenario]:
     dummy_shape = (30, 75, 3)  # e.g., 30 frames, 75 holistic keypoints, (x, y, z)
     return [
@@ -64,6 +85,29 @@ def get_mock_scenarios() -> List[DemoScenario]:
     ]
 
 
+def interactive_cli() -> None:
+    print("\n--- Interactive Gloss Tester ---")
+    print("Enter glosses (e.g. 'I NEED WATER' or 'TODAY:0.85 RAIN:0.40 HEAVY:0.82')")
+    print("Type 'exit' or 'quit' to stop.\n")
+    while True:
+        try:
+            raw = input("Glosses > ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nExiting.")
+            break
+        if not raw:
+            continue
+        if raw.lower() in {"exit", "quit", "q"}:
+            print("Exiting.")
+            break
+        tokens = parse_gloss_input(raw)
+        dummy_kp = np.zeros((30, 75, 3), dtype=np.float32)
+        output = run_pipeline(dummy_kp, fallback_tokens=tokens)
+        print("Tokens :", tokens)
+        print("Output :", output)
+        print("-" * 50)
+
+
 if __name__ == "__main__":
     for scenario in get_mock_scenarios():
         result = run_pipeline(scenario.keypoints, fallback_tokens=scenario.mock_tokens)
@@ -72,3 +116,5 @@ if __name__ == "__main__":
         print("  Tokens         :", scenario.mock_tokens)
         print("  Output         :", result)
         print("-" * 50)
+
+    interactive_cli()
