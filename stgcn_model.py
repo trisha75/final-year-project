@@ -1,13 +1,17 @@
-from typing import List, Tuple
+from pathlib import Path
+from typing import List, Optional, Sequence, Tuple
 import numpy as np
 import torch
 import torch.nn as nn
+from grammar_refiner import GlossToken
 
 NUM_JOINTS = 75
 POSE_COUNT = 33
 HAND_COUNT = 21
 LH_OFFSET = POSE_COUNT          # 33..53
 RH_OFFSET = POSE_COUNT + 21     # 54..74
+
+DEFAULT_VOCAB: List[str] = ["HELLO", "WATER", "PLEASE", "TOMORROW", "GO"]
 
 # Core MediaPipe Pose edges (0..32)
 POSE_EDGES: List[Tuple[int, int]] = [
@@ -23,10 +27,10 @@ POSE_EDGES: List[Tuple[int, int]] = [
 
 # Standard 21-node hand skeleton tree
 HAND_EDGES: List[Tuple[int, int]] = [
-    (0, 1), (1, 2), (2, 3), (3, 4),       # Thumb
-    (0, 5), (5, 6), (6, 7), (7, 8),       # Index
-    (5, 9), (9, 10), (10, 11), (11, 12),  # Middle
-    (9, 13), (13, 14), (14, 15), (15, 16),# Ring
+    (0, 1), (1, 2), (2, 3), (3, 4),        # Thumb
+    (0, 5), (5, 6), (6, 7), (7, 8),        # Index
+    (5, 9), (9, 10), (10, 11), (11, 12),   # Middle
+    (9, 13), (13, 14), (14, 15), (15, 16), # Ring
     (13, 17), (17, 18), (18, 19), (19, 20),# Pinky
     (0, 17),
 ]
@@ -165,15 +169,61 @@ class STGCNClassifier(nn.Module):
         return self.fc(feat)
 
 
-if __name__ == "__main__":
-    vocab = ["HELLO", "WATER", "PLEASE", "TOMORROW", "GO"]
-    model = STGCNClassifier(num_classes=len(vocab))
-    dummy_kp = np.random.randn(30, 75, 3).astype(np.float32)
-    x = keypoints_to_graph_tensor(dummy_kp)
+def load_stgcn_model(
+    vocab: Sequence[str] = DEFAULT_VOCAB,
+    checkpoint_path: Optional[str] = None,
+    device: Optional[str] = None,
+) -> Tuple[STGCNClassifier, torch.device]:
+    target_device = torch.device(
+        device
+        or ("mps" if torch.backends.mps.is_available() else "cpu")
+    )
+    model = STGCNClassifier(num_classes=len(vocab)).to(target_device)
+    if checkpoint_path and Path(checkpoint_path).is_file():
+        state = torch.load(checkpoint_path, map_location=target_device)
+        model.load_state_dict(state)
+    model.eval()
+    return model, target_device
+
+
+def predict_gloss_tokens(
+    keypoints: np.ndarray,
+    model: Optional[STGCNClassifier] = None,
+    vocab: Sequence[str] = DEFAULT_VOCAB,
+    top_k: int = 1,
+    device: Optional[torch.device] = None,
+) -> List[GlossToken]:
+    """
+    Runs ST-GCN inference on `(T, 75, 3)` keypoints and returns top-k GlossTokens.
+    """
+    arr = np.asarray(keypoints, dtype=np.float32)
+    if arr.ndim != 3 or arr.shape[0] == 0:
+        return [GlossToken(gloss="<OOV>", confidence=0.0)]
+
+    if model is None:
+        model, resolved_device = load_stgcn_model(vocab=vocab, device=str(device) if device else None)
+    else:
+        resolved_device = device or next(model.parameters()).device
+        model.eval()
+
+    x = keypoints_to_graph_tensor(arr).to(resolved_device)
     with torch.no_grad():
         logits = model(x)
-        probs = torch.softmax(logits, dim=-1).squeeze(0)
-    print("Input graph tensor shape:", x.shape)
-    print("Output logits shape     :", logits.shape)
-    top_idx = int(torch.argmax(probs).item())
-    print("Sample top prediction   :", vocab[top_idx], round(float(probs[top_idx]), 3))
+        probs = torch.softmax(logits, dim=-1).squeeze(0).detach().cpu()
+
+    k = min(max(1, top_k), len(vocab))
+    top_probs, top_indices = torch.topk(probs, k=k)
+
+    tokens: List[GlossToken] = []
+    for p, idx in zip(top_probs.tolist(), top_indices.tolist()):
+        label = vocab[idx] if 0 <= idx < len(vocab) else "<OOV>"
+        tokens.append(GlossToken(gloss=label, confidence=round(float(p), 4)))
+    return tokens
+
+
+if __name__ == "__main__":
+    model, dev = load_stgcn_model(vocab=DEFAULT_VOCAB)
+    dummy_kp = np.random.randn(30, 75, 3).astype(np.float32)
+    preds = predict_gloss_tokens(dummy_kp, model=model, vocab=DEFAULT_VOCAB, top_k=2, device=dev)
+    print("Device         :", dev)
+    print("Top-2 tokens   :", preds)

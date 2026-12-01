@@ -4,6 +4,7 @@ from typing import List, Optional
 import numpy as np
 from grammar_refiner import GlossToken, refine_glosses_with_llm
 from keypoint_extractor import extract_keypoints_from_source
+from stgcn_model import DEFAULT_VOCAB, load_stgcn_model, predict_gloss_tokens
 from tts_speaker import speak_text
 
 
@@ -14,16 +15,37 @@ class DemoScenario:
     mock_tokens: List[GlossToken]
 
 
+_MODEL_CACHE = {}
+
+
+def _get_cached_stgcn():
+    if "model" not in _MODEL_CACHE:
+        model, device = load_stgcn_model(vocab=DEFAULT_VOCAB)
+        _MODEL_CACHE["model"] = model
+        _MODEL_CACHE["device"] = device
+    return _MODEL_CACHE["model"], _MODEL_CACHE["device"]
+
+
 def predict_glosses_from_keypoints(
     keypoints: Optional[np.ndarray],
     fallback_tokens: Optional[List[GlossToken]] = None,
+    use_stgcn: bool = True,
 ) -> List[GlossToken]:
     """
-    Placeholder for Part 2 ST-GCN inference.
-    Expected `keypoints` shape when wired: (num_frames, num_joints, channels)
-    such as MediaPipe Holistic keypoints.
+    Predicts GlossTokens from `(T, 75, 3)` keypoints using ST-GCN when `keypoints`
+    is provided and `use_stgcn=True`; otherwise falls back to `fallback_tokens`.
     """
-    # TODO: Replace with real ST-GCN model forward pass once dataset/weights are ready.
+    if keypoints is not None and use_stgcn:
+        arr = np.asarray(keypoints, dtype=np.float32)
+        if arr.ndim == 3 and arr.shape[0] > 0:
+            model, device = _get_cached_stgcn()
+            return predict_gloss_tokens(
+                arr,
+                model=model,
+                vocab=DEFAULT_VOCAB,
+                top_k=1,
+                device=device,
+            )
     return fallback_tokens or []
 
 
@@ -32,8 +54,13 @@ def run_pipeline(
     fallback_tokens: Optional[List[GlossToken]] = None,
     min_conf: float = 0.6,
     speak: bool = False,
+    use_stgcn: bool = True,
 ) -> str:
-    tokens = predict_glosses_from_keypoints(keypoints, fallback_tokens=fallback_tokens)
+    tokens = predict_glosses_from_keypoints(
+        keypoints,
+        fallback_tokens=fallback_tokens,
+        use_stgcn=use_stgcn,
+    )
     sentence = refine_glosses_with_llm(tokens, min_conf=min_conf)
     if speak:
         speak_text(sentence)
@@ -95,7 +122,6 @@ def get_mock_scenarios() -> List[DemoScenario]:
 def run_webcam_flow(
     max_frames: int = 45,
     speak: bool = False,
-    default_tokens: Optional[List[GlossToken]] = None,
 ) -> None:
     print(f"\n--- Webcam Capture Flow (up to {max_frames} frames, press 'q' to stop) ---")
     kp = extract_keypoints_from_source(source=0, max_frames=max_frames, show_preview=True)
@@ -105,14 +131,12 @@ def run_webcam_flow(
         print("No frames captured. Skipping refinement.")
         return
 
-    sample_tokens = default_tokens or [
-        GlossToken("HELLO", 0.92),
-        GlossToken("HOW", 0.88),
-        GlossToken("YOU", 0.91),
-    ]
-    output = run_pipeline(kp, fallback_tokens=sample_tokens, speak=speak)
-    print("Sample tokens :", sample_tokens)
-    print("Output        :", output)
+    tokens = predict_glosses_from_keypoints(kp, use_stgcn=True)
+    sentence = refine_glosses_with_llm(tokens)
+    if speak:
+        speak_text(sentence)
+    print("ST-GCN tokens :", tokens)
+    print("Output        :", sentence)
     print("-" * 50)
 
 
@@ -132,8 +156,12 @@ def interactive_cli(speak: bool = False) -> None:
             print("Exiting.")
             break
         tokens = parse_gloss_input(raw)
-        dummy_kp = np.zeros((30, 75, 3), dtype=np.float32)
-        output = run_pipeline(dummy_kp, fallback_tokens=tokens, speak=speak)
+        output = run_pipeline(
+            keypoints=None,
+            fallback_tokens=tokens,
+            speak=speak,
+            use_stgcn=False,
+        )
         print("Tokens :", tokens)
         print("Output :", output)
         print("-" * 50)
@@ -157,6 +185,11 @@ def main() -> None:
         default=45,
         help="Max webcam frames to capture when --webcam is enabled",
     )
+    parser.add_argument(
+        "--no-stgcn",
+        action="store_true",
+        help="Use mock_tokens instead of ST-GCN inference for preset scenarios",
+    )
     args = parser.parse_args()
 
     if args.webcam:
@@ -164,14 +197,21 @@ def main() -> None:
         return
 
     for scenario in get_mock_scenarios():
+        use_model = not args.no_stgcn
         result = run_pipeline(
-            scenario.keypoints,
+            scenario.keypoints if use_model else None,
             fallback_tokens=scenario.mock_tokens,
             speak=args.speak,
+            use_stgcn=use_model,
+        )
+        tokens_shown = (
+            predict_glosses_from_keypoints(scenario.keypoints, use_stgcn=True)
+            if use_model
+            else scenario.mock_tokens
         )
         print(f"[{scenario.name}]")
         print("  Keypoints shape:", None if scenario.keypoints is None else scenario.keypoints.shape)
-        print("  Tokens         :", scenario.mock_tokens)
+        print("  Tokens         :", tokens_shown)
         print("  Output         :", result)
         print("-" * 50)
 
