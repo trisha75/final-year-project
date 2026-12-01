@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import List, Optional
 import numpy as np
 from grammar_refiner import GlossToken, refine_glosses_with_llm
+from keypoint_extractor import extract_keypoints_from_source
 from tts_speaker import speak_text
 
 
@@ -91,6 +92,30 @@ def get_mock_scenarios() -> List[DemoScenario]:
     ]
 
 
+def run_webcam_flow(
+    max_frames: int = 45,
+    speak: bool = False,
+    default_tokens: Optional[List[GlossToken]] = None,
+) -> None:
+    print(f"\n--- Webcam Capture Flow (up to {max_frames} frames, press 'q' to stop) ---")
+    kp = extract_keypoints_from_source(source=0, max_frames=max_frames, show_preview=True)
+    print("Live keypoints shape:", kp.shape)
+
+    if kp.shape[0] == 0:
+        print("No frames captured. Skipping refinement.")
+        return
+
+    sample_tokens = default_tokens or [
+        GlossToken("HELLO", 0.92),
+        GlossToken("HOW", 0.88),
+        GlossToken("YOU", 0.91),
+    ]
+    output = run_pipeline(kp, fallback_tokens=sample_tokens, speak=speak)
+    print("Sample tokens :", sample_tokens)
+    print("Output        :", output)
+    print("-" * 50)
+
+
 def interactive_cli(speak: bool = False) -> None:
     print("\n--- Interactive Gloss Tester ---")
     print("Enter glosses (e.g. 'I NEED WATER' or 'TODAY:0.85 RAIN:0.40 HEAVY:0.82')")
@@ -121,7 +146,22 @@ def main() -> None:
         action="store_true",
         help="Speak refined sentences aloud using TTS",
     )
+    parser.add_argument(
+        "--webcam",
+        action="store_true",
+        help="Capture live webcam keypoints before running pipeline",
+    )
+    parser.add_argument(
+        "--max-frames",
+        type=int,
+        default=45,
+        help="Max webcam frames to capture when --webcam is enabled",
+    )
     args = parser.parse_args()
+
+    if args.webcam:
+        run_webcam_flow(max_frames=args.max_frames, speak=args.speak)
+        return
 
     for scenario in get_mock_scenarios():
         result = run_pipeline(
